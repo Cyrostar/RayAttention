@@ -1,0 +1,8 @@
+Ray Attention (ray_attn)
+Copyright 2026 Ray Attention Authors
+
+This product includes Spatiotemporal Block-Multipole Tensor-Core Attention
+algorithms, CUDA/PTX kernels, and Python integrations originally developed
+for the Ray Attention project.
+
+Licensed under the Apache License, Version 2.0.

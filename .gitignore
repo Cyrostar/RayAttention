@@ -1,0 +1,86 @@
+# ============================================================================
+# Ray Attention (`ray_attn`) — Git Ignore Rules
+# ============================================================================
+
+# --- Build & Compilation Outputs ---
+build/
+dist/
+out/
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dylib
+*.dll
+*.pyd
+*.exe
+*.pdb
+*.ilk
+*.exp
+.ninja_deps
+.ninja_log
+build.ninja
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+
+# --- Runtime / Auto-JIT Extension Caches ---
+ray_attn/_build/
+ray_attn/_bin/
+ray_attn/*.pyd
+ray_attn/*.so
+
+# --- Python Bytecode, Packaging, Linters, & Environments ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+env/
+conda-meta/
+
+# --- Prebuilt Wheels (distribute via GitHub Releases or external wheelhouse) ---
+*.whl
+wheelhouse/
+
+# --- Local Development Overrides ---
+dev/
+
+# --- Secrets & Local Overrides ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials.json
+secrets.toml
+
+# --- Large Model Checkpoints, Datasets, & Temp Logs ---
+models/
+temp/
+tmp/
+logs/
+*.log
+*.safetensors
+*.ckpt
+*.pt
+*.pth
+*.gguf
+*.onnx
+
+# --- OS & Editor Metadata ---
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+*.swp
+*~

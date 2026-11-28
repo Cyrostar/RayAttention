@@ -1,0 +1,294 @@
+name: Release Wheels
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional Git tag to publish/update a GitHub Release (leave blank to only build & upload run artifacts)"
+        required: false
+        type: string
+        default: ""
+      matrix_mode:
+        description: "Wheel matrix preset ('auto' = 1 pair on private repo, all 5 pairs x 2 OSes on public repo)"
+        required: false
+        type: choice
+        default: "auto"
+        options:
+          - "auto"
+          - "full_public"
+          - "single_test"
+          - "custom"
+      platforms:
+        description: "Target OS platforms"
+        required: false
+        type: choice
+        default: "both"
+        options:
+          - "both"
+          - "linux"
+          - "windows"
+      custom_torch:
+        description: "Custom PyTorch version when matrix_mode='custom' (e.g. 2.14.1)"
+        required: false
+        type: string
+        default: "2.14.1"
+      custom_cuda_tag:
+        description: "Custom PyTorch CUDA index tag when matrix_mode='custom' (e.g. cu130, cu132, cu128)"
+        required: false
+        type: string
+        default: "cu130"
+      custom_cuda_toolkit:
+        description: "Custom CUDA Toolkit SemVer when matrix_mode='custom' (e.g. 13.0.2, 13.2.2, 12.8.1)"
+        required: false
+        type: string
+        default: "13.0.2"
+
+permissions:
+  contents: read
+
+jobs:
+  # --------------------------------------------------------------------------
+  # 1. Standalone Hygiene Gate, Source Tarball (`sdist`), & Dynamic Matrix Plan
+  # --------------------------------------------------------------------------
+  plan-matrix:
+    name: Plan Wheel Matrix & Build Source Tarball
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.compute.outputs.matrix }}
+      resolved_tag: ${{ steps.compute.outputs.resolved_tag }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Run standalone purity audit & build source distribution (`sdist`)
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
+          RAY_ATTN_SKIP_CUDA_BUILD: "1"
+          RAY_ATTN_NO_LOCAL_VERSION: "1"
+        run: |
+          python scripts/audit_standalone.py
+          python -m pip install --upgrade pip "setuptools>=77.0.0" wheel ninja build
+          python -m build --sdist --no-isolation --outdir dist
+          ls -lh dist/*.tar.gz
+
+      - name: Upload source distribution (`sdist`)
+        uses: actions/upload-artifact@v7
+        with:
+          name: sdist-source
+          path: dist/*.tar.gz
+
+      - name: Compute build matrix (`private` quota-saver vs. `public` 5-pair x 2-OS full matrix)
+        id: compute
+        env:
+          IS_PRIVATE: ${{ github.event.repository.private }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          IN_TAG: ${{ inputs.release_tag }}
+          IN_MODE: ${{ inputs.matrix_mode }}
+          IN_PLATFORMS: ${{ inputs.platforms }}
+          IN_TORCH: ${{ inputs.custom_torch }}
+          IN_CU_TAG: ${{ inputs.custom_cuda_tag }}
+          IN_CU_TK: ${{ inputs.custom_cuda_toolkit }}
+        run: |
+          python - <<'PY'
+          import json, os
+
+          is_private = os.environ.get("IS_PRIVATE", "true").lower() == "true"
+          mode = (os.environ.get("IN_MODE") or "auto").strip()
+          plats = (os.environ.get("IN_PLATFORMS") or "both").strip()
+
+          if plats == "linux":
+              os_list = ["ubuntu-22.04"]
+          elif plats == "windows":
+              os_list = ["windows-2022"]
+          else:
+              os_list = ["ubuntu-22.04", "windows-2022"]
+
+          full_pairs = [
+              {"torch_ver": "2.11.0", "torch_short": "2.11", "cuda_tag": "cu128", "cuda_toolkit": "12.8.1"},
+              {"torch_ver": "2.13.0", "torch_short": "2.13", "cuda_tag": "cu132", "cuda_toolkit": "13.2.2"},
+              {"torch_ver": "2.14.1", "torch_short": "2.14", "cuda_tag": "cu130", "cuda_toolkit": "13.0.2"},
+              {"torch_ver": "2.14.1", "torch_short": "2.14", "cuda_tag": "cu132", "cuda_toolkit": "13.2.2"},
+              {"torch_ver": "2.15.0", "torch_short": "2.15", "cuda_tag": "cu132", "cuda_toolkit": "13.2.2"},
+          ]
+          single_pair = [
+              {"torch_ver": "2.14.1", "torch_short": "2.14", "cuda_tag": "cu130", "cuda_toolkit": "13.0.2"},
+          ]
+
+          if mode == "custom":
+              tv = (os.environ.get("IN_TORCH") or "2.14.1").strip()
+              t_short = ".".join(tv.split(".")[:2])
+              pairs = [{
+                  "torch_ver": tv,
+                  "torch_short": t_short,
+                  "cuda_tag": (os.environ.get("IN_CU_TAG") or "cu130").strip(),
+                  "cuda_toolkit": (os.environ.get("IN_CU_TK") or "13.0.2").strip(),
+              }]
+          elif mode == "full_public":
+              pairs = full_pairs
+          elif mode == "single_test":
+              pairs = single_pair
+          else:
+              pairs = single_pair if is_private else full_pairs
+
+          include = []
+          for p in pairs:
+              for runner_os in os_list:
+                  os_slug = "linux_x86_64" if runner_os.startswith("ubuntu") else "win_amd64"
+                  include.append({
+                      "os": runner_os,
+                      "os_slug": os_slug,
+                      **p,
+                  })
+
+          ref_type = os.environ.get("REF_TYPE", "")
+          ref_name = os.environ.get("REF_NAME", "")
+          in_tag = (os.environ.get("IN_TAG") or "").strip()
+          resolved_tag = ref_name if ref_type == "tag" else in_tag
+
+          matrix_json = json.dumps({"include": include})
+          print(f"Repository private={is_private} | mode={mode} | jobs={len(include)} | tag={resolved_tag or '(none)'}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"matrix={matrix_json}\n")
+              fh.write(f"resolved_tag={resolved_tag}\n")
+          PY
+
+  # --------------------------------------------------------------------------
+  # 2. Parallel Multi-Arch (`SM80;89;90;100a;120a`) `cp310-abi3` Wheel Compilation
+  # --------------------------------------------------------------------------
+  build-wheels:
+    needs: plan-matrix
+    name: Wheel (${{ matrix.os_slug }}, ${{ matrix.cuda_tag }}, torch ${{ matrix.torch_short }}, cp310-abi3)
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.plan-matrix.outputs.matrix) }}
+
+    steps:
+      - name: Maximize runner disk space on Linux for 5-arch CUDA toolkit + PyTorch
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12 (`cp310-abi3` compatible with Python 3.10–3.14+)
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install CUDA Toolkit ${{ matrix.cuda_toolkit }} on Linux (`--toolkit`)
+        if: runner.os == 'Linux'
+        uses: Jimver/cuda-toolkit@v0.2.36
+        with:
+          cuda: ${{ matrix.cuda_toolkit }}
+          linux-local-args: '["--toolkit"]'
+
+      - name: Set up MSVC x64 & install portable CUDA Toolkit ${{ matrix.cuda_toolkit }} on Windows (`redistrib` SHA-256 archives)
+        if: runner.os == 'Windows'
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
+        run: |
+          python scripts/install_cuda_windows.py --version "${{ matrix.cuda_toolkit }}" --setup-msvc
+
+      - name: Install PyTorch ${{ matrix.torch_ver }}+${{ matrix.cuda_tag }} & build tools
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
+        run: |
+          python -m pip install --upgrade pip "setuptools>=77.0.0" wheel ninja
+          python -m pip install "torch==${{ matrix.torch_ver }}" --index-url "https://download.pytorch.org/whl/${{ matrix.cuda_tag }}"
+
+      - name: Compile `cp310-abi3` fatbinary wheel (`8.0;8.9;9.0;10.0a;12.0a`) on Linux
+        if: runner.os == 'Linux'
+        env:
+          CUDA_HOME: ${{ env.CUDA_PATH }}
+          MAX_JOBS: "2"
+        run: |
+          chmod +x ./scripts/build_wheel.sh
+          ./scripts/build_wheel.sh --output-dir dist --python python --arch-list "8.0;8.9;9.0;10.0a;12.0a"
+
+      - name: Compile `cp310-abi3` fatbinary wheel (`8.0;8.9;9.0;10.0a;12.0a`) on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          CUDA_HOME: ${{ env.CUDA_PATH }}
+          DISTUTILS_USE_SDK: "1"
+          MSSdk: "1"
+          MAX_JOBS: "2"
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+        run: |
+          ./scripts/build_wheel.ps1 -OutputDir dist -PythonExe python -ArchList "8.0;8.9;9.0;10.0a;12.0a" -WriteMetadata
+
+      - name: Verify `cp310-abi3` wheel tag & run `--no-deps-quarantine` smoke suite
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
+        run: |
+          ls -lh dist/*.whl
+          whl_path="$(python -c "import glob, os; whls = glob.glob('dist/ray_attn-*+${{ matrix.cuda_tag }}torch${{ matrix.torch_short }}-cp310-abi3-*.whl'); assert len(whls) == 1, f'Expected 1 matching wheel, got {whls}'; print(whls[0].replace(os.sep, '/'))")"
+          echo "Verified wheel: ${whl_path}"
+          python -m pip install --no-deps "${whl_path}"
+          python tests/smoke_test.py --ci-auto --from-installed-wheel --no-deps-quarantine
+
+      - name: Upload wheel artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: wheel-${{ matrix.os_slug }}-${{ matrix.cuda_tag }}-torch${{ matrix.torch_short }}
+          path: |
+            dist/*.whl
+            dist/BUILD_INFO.txt
+
+  # --------------------------------------------------------------------------
+  # 3. Aggregate Checksums & Publish GitHub Release (Tag Push or Explicit Tag)
+  # --------------------------------------------------------------------------
+  publish-release:
+    needs: [plan-matrix, build-wheels]
+    if: needs.plan-matrix.outputs.resolved_tag != ''
+    name: Publish GitHub Release (${{ needs.plan-matrix.outputs.resolved_tag }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download all compiled wheel & source artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: release_staging
+
+      - name: Consolidate release assets & generate unified `SHA256SUMS.txt`
+        run: |
+          mkdir -p release_dist
+          find release_staging -type f \( -name '*.whl' -o -name '*.tar.gz' \) -exec cp -v {} release_dist/ \;
+          (
+            cd release_dist
+            sha256sum *.whl *.tar.gz > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.plan-matrix.outputs.resolved_tag }}
+          name: "Ray Attention ${{ needs.plan-matrix.outputs.resolved_tag }}"
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            release_dist/*.whl
+            release_dist/*.tar.gz
+            release_dist/SHA256SUMS.txt

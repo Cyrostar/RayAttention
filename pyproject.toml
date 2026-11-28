@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=77.0.0", "wheel", "ninja"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ray-attn"
+dynamic = ["version"]
+description = "Spatiotemporal Block-Multipole Tensor-Core Attention (INT8/FP8 QK + FP8 PV + FP8 Bwd, D=64/96/128/256, Varlen & Regional Masks) for 2D Image & 3D Video DiTs"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.10"
+keywords = [
+    "attention",
+    "cuda",
+    "tensor-cores",
+    "diffusion-transformer",
+    "mmdit",
+    "barnes-hut",
+    "video-generation",
+    "image-generation",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: C++",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "torch>=2.2.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["ray_attn*"]
