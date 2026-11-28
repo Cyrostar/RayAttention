@@ -8,7 +8,7 @@
 
 ## LTX-2.5 Video Generation Speed Comparison
 
-Measured end-to-end on **`LTX-2.5 22B`** (`INT8 ConvRot` DiT, `48` Transformer blocks, `H = 32`, `D = 128`, `BF16` activations) generating **`1344 × 768` (`768p` widescreen) @ `25 fps`** across **`8` Euler steps** (`5s` / `129` frames / `17,136` 3D tokens and `20s` / `497` frames / `63,504` 3D tokens):
+Measured end-to-end on **`LTX-2.5 22B`** (`INT8 ConvRot` DiT, `48` Transformer blocks, `H = 32`, `D = 128`, `BF16` activations) generating **`1344 × 768` (`768p` widescreen) @ `25 fps`** across `5s` (`129f` / `17.1K` tokens), `20s` (`497f` / `63.5K` tokens), `30s` (`753f` / `95.8K` tokens, `8` Euler steps), and **`30s` Two-Pass** (`672 × 384` [`8` steps] → `2×` Latent Upscale → `1344 × 768` [`3` steps]):
 
 - **Test System:** **NVIDIA GeForce RTX 5090** (`32 GB GDDR7`, Blackwell `SM120a`), **CUDA `13.2`**, **PyTorch `2.13.0+cu132`**, **Python `3.13.14`**
 - **Backends Compared:**
@@ -20,17 +20,32 @@ Measured end-to-end on **`LTX-2.5 22B`** (`INT8 ConvRot` DiT, `48` Transformer b
   - **`RAY-Q`** — Ray Attention (`preset="Quality"` — dense warmup + 2-Tier Barnes-Hut Multipoles)
   - **`RAY-S`** — Ray Attention (`preset="Fast"` — sparse + multipole cone for maximum throughput)
 
-| Attention | `5s` (`129f`) Total | `5s` Speedup | `20s` (`497f`) Total | `20s` (`s/step`) | `20s` Speedup | `20s` Kernel (`ms`) | `20s` Peak VRAM |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`SDPA`** | `18.26 s` | `1.00×` | `143.11 s` | `17.89 s` | `1.00×` | `288.70 ms` | `25.38 GiB` |
-| **`FLASH`** | `16.71 s` | `1.09×` | `146.26 s` | `18.28 s` | `0.98×` | `302.10 ms` | `25.38 GiB` |
-| **`SAGE`** | `11.43 s` | `1.60×` | `73.73 s` | `9.22 s` | `1.94×` | `116.56 ms` | `25.86 GiB` |
-| **`CK`** | `11.68 s` | `1.56×` | `74.26 s` | `9.28 s` | `1.93×` | `113.45 ms` | `25.38 GiB` |
-| **`RAY-D`** | `11.78 s` | `1.55×` | `76.07 s` | `9.51 s` | `1.88×` | `119.47 ms` | **`24.26 GiB`** |
-| **`RAY-Q`** | `11.40 s` | `1.60×` | **`69.33 s`** | **`8.67 s`** | **`2.06×`** | **`38.08 ms`** | **`24.27 GiB`** |
-| **`RAY-S`** | **`11.08 s`** | **`1.65×`** | **`63.89 s`** | **`7.99 s`** | **`2.24×`** | **`35.62 ms`** | **`24.27 GiB`** |
+### Drop-In Attention Benchmark
 
-> **Notes:** On RTX 5090 (`SM120a`) with `CUDA 13.2` / `PyTorch 2.13.0+cu132`, `SDPA` dispatches native `cuDNN 9` Blackwell FMHA (`288.70 ms` at `S = 63,504`; PyTorch's fallback `EFFICIENT_ATTENTION` takes `723.59 ms`), while `flash-attn 2.8.4` runs `SM80`/`SM89` PTX compatibility kernels (`302.10 ms`). At `20s` (`63.5K` tokens), **`RAY-Q`** and **`RAY-S`** deliver **`7.58×`–`8.10×`** faster self-attention kernels than `cuDNN SDPA` (**`3.0×`–`3.3×`** faster than `SAGE` and `CK`) and save **`~1.1–1.6 GiB`** of peak DiT VRAM via fused `RMSNorm + 3D RoPE + Gate` execution.
+Pure functional `ray_attention(...)` replacement (swapping only the attention operator with zero model/block hooks, identical to `SDPA`, `FLASH`, `SAGE`, and `CK`):
+
+| Workload (`1344 × 768` @ `25 fps`) | `SDPA` | `FLASH` | `SAGE` | `CK` | `RAY-D` | **`RAY-Q`** | **`RAY-S`** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`5s` Video** (`129f`, `8` st) | `18.26 s` | `16.71 s` | `11.43 s` | `11.68 s` | `11.85 s` | **`11.35 s`** | `11.36 s` |
+| **`20s` Video** (`497f`, `8` st) | `143.11 s` | `146.26 s` | `73.73 s` | `74.26 s` | `76.08 s` | **`67.84 s`** | `68.04 s` |
+| **`30s` Video** (`753f`, `8` st) | `302.13 s` | `310.97 s` | `242.58 s` | `239.56 s` | `155.04 s` | `128.73 s` | **`128.72 s`** |
+| **`30s` Two-Pass** (`672×384` → `1344×768`) | `178.94 s` | `229.05 s` | `107.35 s` | `124.47 s` | `81.06 s` | `49.14 s` | **`49.12 s`** |
+| **`30s` Peak DiT VRAM** | `28.07 GiB` | `28.07 GiB` | `28.79 GiB` | `28.07 GiB` | `28.14 GiB` | `28.18 GiB` | `28.18 GiB` |
+
+### Model Integrated Benchmark
+
+One-line `install_ltx_attention(...)` DiT integration (fusing `RMSNorm + 3D RoPE + Gate`, pre-packing 6D `FP32` RoPE, protecting Jacobian structural anchor blocks in `RAY-Q`, and applying `RayStepScheduler` active-brick caps in `RAY-S`):
+
+| Workload (`1344 × 768` @ `25 fps`) | `SDPA` | `FLASH` | `SAGE` | `CK` | `RAY-D` | **`RAY-Q`** | **`RAY-S`** |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`5s` Video** (`129f`, `8` st) | `18.26 s` | `16.71 s` | `11.43 s` | `11.68 s` | `11.78 s` | `11.40 s` | **`11.08 s`** |
+| **`20s` Video** (`497f`, `8` st) | `143.11 s` | `146.26 s` | `73.73 s` | `74.26 s` | `76.07 s` | **`69.33 s`** | **`63.89 s`** |
+| **`30s` Video** (`753f`, `8` st) | `302.13 s` | `310.97 s` | `242.58 s` | `239.56 s` | `154.47 s` | **`136.28 s`** | **`122.96 s`** |
+| **`30s` Two-Pass** (`672×384` → `1344×768`) | `178.94 s` | `229.05 s` | `107.35 s` | `124.47 s` | `77.20 s` | **`58.91 s`** | **`51.34 s`** |
+| **`20s` Self-Attn Kernel** (`63.5K` tok) | `288.70 ms` | `302.10 ms` | `116.56 ms` | `113.45 ms` | `119.47 ms` | **`38.08 ms`** | **`35.62 ms`** |
+| **`30s` Peak DiT VRAM** | `28.07 GiB` | `28.07 GiB` | `28.79 GiB` | `28.07 GiB` | **`26.31 GiB`** | **`26.36 GiB`** | **`26.36 GiB`** |
+
+> **Notes:** On RTX 5090 (`SM120a`) with `CUDA 13.2` / `PyTorch 2.13.0+cu132`, `SDPA` dispatches native `cuDNN 9` Blackwell FMHA (`288.70 ms` at `S = 63,504`; PyTorch's fallback `EFFICIENT_ATTENTION` takes `723.59 ms`), while `flash-attn 2.8.4` runs `SM80`/`SM89` PTX compatibility kernels (`302.10 ms`). At **`30s` (`95.8K` tokens)**, non-integrated `28.1–28.8 GiB` allocations push `SDPA`, `FLASH`, `SAGE`, and `CK` against the `32 GB` GDDR7 WDDM boundary, whereas **`RAY-Q` / `RAY-S`** finish **`30s` Two-Pass in `49.1–58.9 s`** (**`3.0×–3.6×` faster than `SDPA`**, **`1.8×–2.2×` faster than `SAGE`**, and **`2.1×–2.5×` faster than `CK`**) while **Model Integrated** saves **`-1.8 to -2.4 GiB`** of peak DiT VRAM (`26.36 GiB`).
 
 ---
 
