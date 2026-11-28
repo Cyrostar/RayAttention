@@ -1,0 +1,47 @@
+// ============================================================================
+// Parallel CUDA Translation Unit: Forward SM80 Fallback MMA (`D = 64`)
+// ============================================================================
+
+#include "ray_attn_kernels.h"
+#include "cuda/ray_attn_cu_internal.h"
+#include "cuda/ray_attn_fwd_sm80_launch.cuh"
+
+namespace ray_attn {
+namespace cu {
+
+int query_dense_sm80_occ_d64()  { return query_dense_sm80_occ_impl<64>(); }
+int query_sparse_sm80_occ_d64() { return query_sparse_sm80_occ_impl<64>(); }
+
+void ensure_fwd_sm80_smem_d64(int scalar_type_code) {
+    if (scalar_type_code == 0) ensure_fwd_sm80_smem_attrs_impl<__half, 64>();
+    else                       ensure_fwd_sm80_smem_attrs_impl<__nv_bfloat16, 64>();
+}
+
+void launch_fwd_sm80_step_d64(RAY_FWD_MMA_STEP_PARAMS) {
+    if (scalar_type_code == 0) {
+        launch_fwd_sm80_typed<__half, 64>(
+            stream, q_grid, Q_int8, Q_scale, K_int8, K_scale, V_fp8_T, v_scale, K_mp_int8, V_mp_fp8,
+            mp_meta, brick_to_seq, fine_brick_valid, active_indices, skipped_indices, brick_counts,
+            gate_logits_bsh, output_nhd, output_aux_nhd, lse_bhs,
+            seq_len, out_seq_offset, out_seq_len, aux_seq_len,
+            h_q_count, h_q_stride_signed, h_kv_count, h_kv_stats_stride,
+            m_sb_start, m_sb_win_count, fine_kv_bricks, mp_stride_bricks,
+            active_stride, skipped_stride, causal_span, causal_prefix, causal_vid_end,
+            halo_brk_start, halo_brk_len, sun_brk_base,
+            is_pure_dense, use_multipole, qk_fp8, out_scale_pri, out_scale_aux);
+    } else {
+        launch_fwd_sm80_typed<__nv_bfloat16, 64>(
+            stream, q_grid, Q_int8, Q_scale, K_int8, K_scale, V_fp8_T, v_scale, K_mp_int8, V_mp_fp8,
+            mp_meta, brick_to_seq, fine_brick_valid, active_indices, skipped_indices, brick_counts,
+            gate_logits_bsh, output_nhd, output_aux_nhd, lse_bhs,
+            seq_len, out_seq_offset, out_seq_len, aux_seq_len,
+            h_q_count, h_q_stride_signed, h_kv_count, h_kv_stats_stride,
+            m_sb_start, m_sb_win_count, fine_kv_bricks, mp_stride_bricks,
+            active_stride, skipped_stride, causal_span, causal_prefix, causal_vid_end,
+            halo_brk_start, halo_brk_len, sun_brk_base,
+            is_pure_dense, use_multipole, qk_fp8, out_scale_pri, out_scale_aux);
+    }
+}
+
+} // namespace cu
+} // namespace ray_attn

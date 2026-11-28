@@ -1,0 +1,167 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+    inputs:
+      run_cuda_compile:
+        description: "Also run full 5-arch CUDA cp310-abi3 compile check (default: false; use Release workflow for wheel releases)"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  # --------------------------------------------------------------------------
+  # 1. Fast Cross-Platform Hygiene, Syntax, & CPU Scheduler / Packaging Gate
+  # --------------------------------------------------------------------------
+  hygiene-and-packaging:
+    name: Hygiene & Packaging (${{ matrix.os }}, py${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Verify zero committed binaries or model checkpoints
+        shell: bash
+        run: |
+          bad_files="$(git ls-files '*.whl' '*.pyd' '*.so' '*.dll' '*.exe' '*.o' '*.obj' '*.safetensors' '*.pt' '*.ckpt' '*.gguf' '*.onnx' || true)"
+          if [[ -n "${bad_files}" ]]; then
+            echo "ERROR: Prohibited binary files tracked in Git:" >&2
+            echo "${bad_files}" >&2
+            exit 1
+          fi
+
+      - name: Verify zero host-workspace coupling or hardcoded drive paths (git grep)
+        shell: bash
+        run: |
+          coupling_hits="$(git grep -n -E '(^|[^A-Za-z0-9_])[A]RTHA_[A-Z0-9_]*|(^|[^A-Za-z0-9_])[w]ui($|[^A-Za-z0-9_])|(^|[^A-Za-z0-9_])[S]TUDIO_(ROOT|WUI)($|[^A-Za-z0-9_])|(^|[^A-Za-z0-9_])[s]tudio_(root|models)($|[^A-Za-z0-9_])|(^|[^A-Za-z0-9_])[n]vcuda($|[^A-Za-z0-9_])|(^|[^A-Za-z0-9_])[v]cmsvc($|[^A-Za-z0-9_])|bin[/]github|bat[/]paths|(^|[^A-Za-z0-9_/:])[A-Za-z][:](\\|/)[A-Za-z0-9_.-]|([.]\.[/\\]){3,}' || true)"
+          if [[ -n "${coupling_hits}" ]]; then
+            echo "ERROR: Host-workspace identifiers or hardcoded drive paths found in tracked files:" >&2
+            echo "${coupling_hits}" >&2
+            exit 1
+          fi
+
+      - name: Audit Python 3.10+ AST `stdlib + torch` purity, compile bytecode, & build `--no-deps` wheel
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
+          RAY_ATTN_SKIP_CUDA_BUILD: "1"
+        run: |
+          python scripts/audit_standalone.py
+          python -m pip install --upgrade pip "setuptools>=77.0.0" wheel ninja
+          python -m compileall -q ray_attn tests scripts
+          python -m pip wheel . --no-build-isolation --no-deps -w dist
+
+      - name: Verify `--no-deps` wheel install & synthetic all-format + LoRA round-trip smoke gates
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
+          RAY_ATTN_SKIP_CUDA_BUILD: "1"
+        run: |
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install --no-deps --find-links dist ray-attn
+          python tests/smoke_test.py --ci-auto --from-installed-wheel --no-deps-quarantine
+
+  # --------------------------------------------------------------------------
+  # 2. Optional On-Demand CUDA Stable-ABI Compile Check (Manual Dispatch Only)
+  # --------------------------------------------------------------------------
+  cuda-compile:
+    if: github.event_name == 'workflow_dispatch' && inputs.run_cuda_compile == true
+    name: CUDA Stable-ABI Build (${{ matrix.os }}, cp310-abi3, cu130 / Torch 2.14)
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2022]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install CUDA Toolkit 13.0.2 on Linux (`--toolkit`)
+        if: runner.os == 'Linux'
+        uses: Jimver/cuda-toolkit@v0.2.36
+        with:
+          cuda: "13.0.2"
+          linux-local-args: '["--toolkit"]'
+
+      - name: Set up MSVC x64 & install portable CUDA Toolkit 13.0.2 on Windows (`redistrib` SHA-256 archives)
+        if: runner.os == 'Windows'
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
+        run: |
+          python scripts/install_cuda_windows.py --version "13.0.2" --setup-msvc
+
+      - name: Install PyTorch 2.14.1+cu130 & build dependencies
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
+        run: |
+          python -m pip install --upgrade pip "setuptools>=77.0.0" wheel ninja
+          python -m pip install "torch==2.14.1" --index-url https://download.pytorch.org/whl/cu130
+
+      - name: Build `cp310-abi3` fatbinary CUDA wheel (`8.0;8.9;9.0;10.0a;12.0a`) on Linux
+        if: runner.os == 'Linux'
+        env:
+          CUDA_HOME: ${{ env.CUDA_PATH }}
+          MAX_JOBS: "2"
+        run: |
+          chmod +x ./scripts/build_wheel.sh
+          ./scripts/build_wheel.sh --output-dir dist --python python --arch-list "8.0;8.9;9.0;10.0a;12.0a"
+
+      - name: Build `cp310-abi3` fatbinary CUDA wheel (`8.0;8.9;9.0;10.0a;12.0a`) on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          CUDA_HOME: ${{ env.CUDA_PATH }}
+          DISTUTILS_USE_SDK: "1"
+          MSSdk: "1"
+          MAX_JOBS: "2"
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+        run: |
+          ./scripts/build_wheel.ps1 -OutputDir dist -PythonExe python -ArchList "8.0;8.9;9.0;10.0a;12.0a" -WriteMetadata
+
+      - name: Verify PEP-384 `cp310-abi3` + `+cu130torch*` wheel tag, `--no-deps` install, & smoke gates
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
+        run: |
+          ls -lh dist/*.whl
+          whl_path="$(python -c "import glob, os; whls = glob.glob('dist/ray_attn-*+cu*torch*-cp310-abi3-*.whl'); assert len(whls) == 1, f'Expected 1 cp310-abi3 wheel, got {whls}'; print(whls[0].replace(os.sep, '/'))")"
+          echo "Verified ABI3 wheel: ${whl_path}"
+          python -m pip install --no-deps "${whl_path}"
+          python tests/smoke_test.py --ci-auto --from-installed-wheel --no-deps-quarantine
+
+      - name: Upload compiled wheel & SHA256SUMS artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: wheel-${{ matrix.os }}-cp310-abi3-cu130-torch2.14
+          path: |
+            dist/*.whl
+            dist/SHA256SUMS.txt
+            dist/BUILD_INFO.txt

@@ -1,0 +1,59 @@
+# ============================================================================
+# Git Line-Ending & Binary Normalization Rules for `ray_attn`
+# ============================================================================
+
+# Default: normalize text files in index and check out with LF across OSes
+* text=auto eol=lf
+
+# Python, C/C++, CUDA, Markdown, & Config Sources (strict LF — prevents stray \r in PTX/CUDA macros)
+*.py      text eol=lf
+*.pyi     text eol=lf
+*.cpp     text eol=lf
+*.cc      text eol=lf
+*.c       text eol=lf
+*.cu      text eol=lf
+*.cuh     text eol=lf
+*.h       text eol=lf
+*.hpp     text eol=lf
+*.md      text eol=lf
+*.txt     text eol=lf
+*.toml    text eol=lf
+*.yml     text eol=lf
+*.yaml    text eol=lf
+*.json    text eol=lf
+*.sh      text eol=lf
+LICENSE   text eol=lf
+NOTICE    text eol=lf
+.gitignore     text eol=lf
+.gitattributes text eol=lf
+
+# Windows Batch & PowerShell Scripts (CRLF required by cmd.exe)
+*.bat     text eol=crlf
+*.cmd     text eol=crlf
+*.ps1     text eol=crlf
+
+# Binary Archives, Extensions, Model Weights, & Media (never diff or line-convert)
+*.whl         binary
+*.pyd         binary
+*.so          binary
+*.dll         binary
+*.dylib       binary
+*.exe         binary
+*.lib         binary
+*.a           binary
+*.o           binary
+*.obj         binary
+*.safetensors binary
+*.pt          binary
+*.pth         binary
+*.ckpt        binary
+*.onnx        binary
+*.gguf        binary
+*.png         binary
+*.jpg         binary
+*.jpeg        binary
+*.webp        binary
+*.mp4         binary
+*.zip         binary
+*.7z          binary
+*.tar.gz      binary
